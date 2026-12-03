@@ -1,0 +1,24 @@
+{
+  "manifest_version": 2,
+  "name": "Cookie Master Bot — Grabber (Firefox)",
+  "version": "0.3.0",
+  "description": "Export browser cookies as an age-encrypted bundle file for Cookie Jar.",
+  "permissions": [
+    "cookies",
+    "activeTab",
+    "downloads",
+    "storage",
+    "clipboardWrite",
+    "<all_urls>"
+  ],
+  "browser_action": {
+    "default_popup": "popup.html"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "cookie-master-bot@rubait.snowfox",
+      "strict_min_version": "109.0"
+    }
+  },
+  "content_security_policy": "script-src 'self'; object-src 'self'"
+}

@@ -1,0 +1,15 @@
+[package]
+name = "cookie-jar"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+age = { version = "0.11.3" }
+anyhow = "1.0.102"
+base64 = "0.22.1"
+clap = { version = "4.6.1", features = ["derive"] }
+directories = "6.0.0"
+rpassword = "7.5.4"
+rusqlite = { version = "0.40.1", features = ["bundled"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"

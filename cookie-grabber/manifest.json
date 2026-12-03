@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Cookie Master Bot — Grabber",
+  "version": "0.3.0",
+  "description": "Export browser cookies as an age-encrypted bundle file for Cookie Jar.",
+  "permissions": ["cookies", "activeTab", "downloads", "storage", "clipboardWrite"],
+  "host_permissions": ["<all_urls>"],
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}
