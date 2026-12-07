@@ -2,7 +2,53 @@ import { Encrypter } from "./age.js";
 
 // Set this to the output of `cookie-jar pubkey` to hard-code the recipient.
 // Leave empty to use the public key saved in Settings.
-const HARDCODED_JAR_PUBLIC_KEY = "";
+const HARDCODED_JAR_PUBLIC_KEY = "age1td8t8nmtxrvn8wvv0r8c00fzmxs5hdmu5z057gs67f0twgkzmvcs4sn7lq";
+
+// ── Cross-browser API helper ──────────────────────────────────────────────────
+// Firefox: `browser.*` returns Promises, `chrome.*` is callback-based.
+// Chrome MV3: `chrome.*` returns Promises (and also accepts callbacks).
+// The old code did `await chrome.cookies.getAll(...)` / `await chrome.tabs.query(...)`
+// with no callback. In Firefox that resolves to `undefined`, then
+// `cookies.length` throws, the load IIFE dies unhandled, and the textarea
+// stays on its "Loading cookies…" placeholder forever. Always go through
+// the callback form here, which works in both.
+function callAsync(fn, arg) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      const lastError =
+        (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.lastError) ||
+        (typeof browser !== "undefined" && browser.runtime && browser.runtime.lastError);
+      if (lastError) reject(new Error(lastError.message || String(lastError)));
+      else resolve(result);
+    };
+    try {
+      const maybe = fn(arg, done);
+      // If the implementation ignored the callback and returned a Promise,
+      // honour that instead.
+      if (maybe && typeof maybe.then === "function") {
+        maybe.then(
+          (v) => { if (!settled) { settled = true; resolve(v); } },
+          (e) => { if (!settled) { settled = true; reject(e); } }
+        );
+      }
+    } catch (e) {
+      if (!settled) { settled = true; reject(e); }
+    }
+  });
+}
+
+function getAllCookies(details) {
+  return callAsync((arg, cb) => chrome.cookies.getAll(arg, cb), details);
+}
+function queryTabs(query) {
+  return callAsync((arg, cb) => chrome.tabs.query(arg, cb), query);
+}
+function downloadFile(opts) {
+  return callAsync((arg, cb) => chrome.downloads.download(arg, cb), opts);
+}
 
 // ── Settings ──────────────────────────────────────────────────────────────────
 
@@ -10,8 +56,8 @@ async function loadSettings() {
   return new Promise((resolve) => {
     chrome.storage.local.get(["jarPublicKey", "jarProfile"], (r) => {
       resolve({
-        publicKey: HARDCODED_JAR_PUBLIC_KEY || r.jarPublicKey || "",
-        profile:   r.jarProfile  || "Default",
+        publicKey: HARDCODED_JAR_PUBLIC_KEY || (r && r.jarPublicKey) || "",
+        profile:   (r && r.jarProfile) || "Default",
       });
     });
   });
@@ -40,13 +86,47 @@ function formatNetscape(cookies) {
 }
 
 async function getCookies(tab) {
-  const url    = new URL(tab.url);
+  if (!tab || !tab.url || !/^https?:\/\//.test(tab.url)) {
+    throw new Error(
+      "Active tab is not a web page (Zen start page / about: / new tab have no cookies). Open the site in a normal tab first."
+    );
+  }
+  const url = new URL(tab.url);
   const domain = url.hostname;
-  let cookies  = [];
-  try { cookies = await chrome.cookies.getAll({ url: tab.url, partitionKey: {} }); } catch {}
-  if (!cookies.length) try { cookies = await chrome.cookies.getAll({ url: tab.url }); } catch {}
-  if (!cookies.length) cookies = await chrome.cookies.getAll({ domain });
-  return { cookies, domain };
+  const seen = new Map();
+  const add = (list) => {
+    for (const c of list || []) {
+      seen.set(`${c.storeId || ""}|${c.domain}|${c.path}|${c.name}`, c);
+    }
+  };
+  // Try each store (default + Firefox/Zen containers), then fall back to
+  // the no-storeId query. Every attempt is individually guarded so one
+  // rejected query can never leave the popup stuck on "Loading…".
+  let stores = [undefined];
+  try {
+    const all = await callAsync(
+      (arg, cb) => chrome.cookies.getAllCookieStores(cb),
+      undefined
+    );
+    if (Array.isArray(all) && all.length) stores = all.map((s) => s.id);
+  } catch {}
+  const attempts = [];
+  for (const storeId of stores) {
+    attempts.push({ url: tab.url, partitionKey: {}, ...(storeId ? { storeId } : {}) });
+    attempts.push({ url: tab.url, ...(storeId ? { storeId } : {}) });
+  }
+  attempts.push({ domain });
+  for (const details of attempts) {
+    try {
+      const cookies = await getAllCookies(details);
+      add(cookies);
+      // The url-scoped query is authoritative; stop once it returned anything.
+      if (details.url && cookies && cookies.length) break;
+    } catch (e) {
+      console.warn("cookies.getAll failed", details, e);
+    }
+  }
+  return { cookies: [...seen.values()], domain };
 }
 
 function bytesToBase64(bytes) {
@@ -65,7 +145,7 @@ async function downloadBundle(bundle) {
   const url = URL.createObjectURL(blob);
   try {
     if (chrome.downloads && chrome.downloads.download) {
-      await chrome.downloads.download({ url, filename, saveAs: false });
+      await downloadFile({ url, filename, saveAs: false });
     } else {
       const a = document.createElement("a");
       a.href = url;
@@ -104,22 +184,29 @@ const cookieOutput = document.getElementById("cookie-output");
 const statusEl     = document.getElementById("status");
 
 (async () => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab) return;
-  const { cookies, domain } = await getCookies(tab);
-  if (!cookies.length) {
-    cookieOutput.value = `# No cookies found for ${domain}`;
-    setStatus(statusEl, `0 cookies for ${domain}`, "error");
-  } else {
-    cookieOutput.value = formatNetscape(cookies);
-    setStatus(statusEl, `${cookies.length} cookies for ${domain}`);
+  try {
+    const tabs = await queryTabs({ active: true, currentWindow: true });
+    const tab = Array.isArray(tabs) ? tabs[0] : undefined;
+    if (!tab) throw new Error("No active tab found.");
+    const { cookies, domain } = await getCookies(tab);
+    if (!cookies.length) {
+      cookieOutput.value = `# No cookies found for ${domain}`;
+      setStatus(statusEl, `0 cookies for ${domain}`, "error");
+    } else {
+      cookieOutput.value = formatNetscape(cookies);
+      setStatus(statusEl, `${cookies.length} cookies for ${domain}`);
+    }
+  } catch (e) {
+    console.error(e);
+    cookieOutput.value = `# Failed to load cookies: ${e.message}`;
+    setStatus(statusEl, `Error: ${e.message}`, "error");
   }
 })();
 
 // ── Copy ──────────────────────────────────────────────────────────────────────
 
 document.getElementById("copy-button").addEventListener("click", async () => {
-  if (!cookieOutput.value || cookieOutput.value.startsWith("# No cookies")) {
+  if (!cookieOutput.value || cookieOutput.value.startsWith("# No cookies") || cookieOutput.value.startsWith("# Failed")) {
     setStatus(statusEl, "Nothing to copy.", "error"); return;
   }
   await navigator.clipboard.writeText(cookieOutput.value);
@@ -134,11 +221,13 @@ document.getElementById("download-bundle").addEventListener("click", async () =>
   if (!settings.publicKey.startsWith("age1")) {
     setStatus(statusEl, "⚠ Set a valid public key in Settings first.", "error"); return;
   }
-  if (!cookieOutput.value || cookieOutput.value.startsWith("# No cookies")) {
+  if (!cookieOutput.value || cookieOutput.value.startsWith("# No cookies") || cookieOutput.value.startsWith("# Failed")) {
     setStatus(statusEl, "No cookies to export.", "error"); return;
   }
 
-  const [tab]  = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tabs = await queryTabs({ active: true, currentWindow: true });
+  const tab = Array.isArray(tabs) ? tabs[0] : undefined;
+  if (!tab || !tab.url) { setStatus(statusEl, "No active tab.", "error"); return; }
   const domain = new URL(tab.url).hostname;
 
   setStatus(statusEl, "🔒 Encrypting…");
