@@ -531,6 +531,149 @@ mod tests {
         assert!(validate_cookie_domains(cookies, "other.test").is_err());
     }
 
+    // ─── validate_cookie_domains coverage (#10) ─────────────────────────────
+    // Synthetic Netscape lines only. These pin the current matching semantics;
+    // they do not tighten or loosen host_matches.
+
+    fn cookie_line(domain: &str) -> String {
+        format!("{domain}\tFALSE\t/\tTRUE\t0\tsession\tnot-a-real-cookie\n")
+    }
+
+    fn cookie_file(domains: &[&str]) -> Vec<u8> {
+        let mut text = String::from("# Netscape HTTP Cookie File\n");
+        for domain in domains {
+            text.push_str(&cookie_line(domain));
+        }
+        text.into_bytes()
+    }
+
+    fn domain_error(decrypted: &[u8], site: &str) -> String {
+        format!(
+            "{:#}",
+            validate_cookie_domains(decrypted, site).unwrap_err()
+        )
+    }
+
+    #[test]
+    fn cookie_domains_accept_matching_hosts() {
+        for (domain, site) in [
+            ("example.com", "example.com"),
+            (".example.com", "example.com"),
+            ("example.com", ".example.com"),
+            ("EXAMPLE.COM", "example.com"),
+            ("example.com", "Example.Com"),
+            ("www.example.com", "example.com"),
+            ("example.com", "www.example.com"),
+            (".example.com", "a.b.example.com"),
+        ] {
+            assert!(
+                validate_cookie_domains(&cookie_file(&[domain]), site).is_ok(),
+                "{domain} should match {site}"
+            );
+        }
+    }
+
+    #[test]
+    fn cookie_domains_skip_comments_and_blank_lines() {
+        let text = format!(
+            "# Netscape HTTP Cookie File\n\n   \n# a comment\n{}\n{}",
+            cookie_line("example.com").trim_end(),
+            cookie_line(".example.com")
+        );
+        assert!(validate_cookie_domains(text.as_bytes(), "example.com").is_ok());
+    }
+
+    #[test]
+    fn cookie_domains_reject_lookalike_hosts() {
+        for domain in [
+            "evil-example.com",
+            "example.com.evil.test",
+            "notexample.com",
+        ] {
+            let err = domain_error(&cookie_file(&[domain]), "example.com");
+            assert!(
+                err.contains("does not match profile site"),
+                "{domain}: {err}"
+            );
+            assert!(err.contains(domain), "{domain}: {err}");
+        }
+    }
+
+    #[test]
+    fn cookie_domains_reject_one_bad_line_among_good() {
+        let cookies = cookie_file(&[
+            "example.com",
+            "www.example.com",
+            "other.test",
+            ".example.com",
+        ]);
+        let err = domain_error(&cookies, "example.com");
+        assert!(
+            err.contains("'other.test' does not match profile site 'example.com'"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn cookie_domains_reject_malformed_lines() {
+        let short = "example.com\tFALSE\t/\tTRUE\t0\tsession\n";
+        for text in [
+            short.to_string(),
+            format!("{}{short}", cookie_line("example.com")),
+        ] {
+            let err = domain_error(text.as_bytes(), "example.com");
+            assert!(err.contains("malformed Netscape line"), "{err}");
+        }
+        let spaces = "example.com FALSE / TRUE 0 session not-a-real-cookie\n";
+        assert!(domain_error(spaces.as_bytes(), "example.com").contains("malformed Netscape line"));
+    }
+
+    #[test]
+    fn cookie_domains_reject_files_without_cookies() {
+        for text in ["", "\n\n", "# Netscape HTTP Cookie File\n# only comments\n"] {
+            let err = domain_error(text.as_bytes(), "example.com");
+            assert!(err.contains("contains no cookies"), "{text:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn cookie_domains_reject_non_utf8() {
+        let mut bytes = cookie_file(&["example.com"]);
+        bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        let err = domain_error(&bytes, "example.com");
+        assert!(err.contains("not valid UTF-8"), "{err}");
+    }
+
+    // Current behaviour flagged for the owner in #10: characterized, not endorsed.
+    // Each test pins what the code does today so a change is a visible decision.
+
+    // Characterized, not endorsed: `#HttpOnly_` cookie lines start with `#`, so
+    // they are skipped as comments and their domain is never checked.
+    #[test]
+    fn cookie_domains_current_httponly_lines_are_skipped_as_comments() {
+        let text = format!(
+            "#HttpOnly_evil.test\tFALSE\t/\tTRUE\t0\tsid\tnot-a-real-cookie\n{}",
+            cookie_line("example.com")
+        );
+        assert!(validate_cookie_domains(text.as_bytes(), "example.com").is_ok());
+    }
+
+    // Characterized, not endorsed: the parent-domain rule also accepts a bare
+    // public suffix, so a cookie for `com` matches site `example.com`.
+    #[test]
+    fn cookie_domains_current_bare_suffix_matches_as_parent() {
+        assert!(validate_cookie_domains(&cookie_file(&["com"]), "example.com").is_ok());
+        assert!(validate_cookie_domains(&cookie_file(&[".com"]), "example.com").is_ok());
+    }
+
+    // Characterized, not endorsed: `line.trim()` strips the trailing tab, so a
+    // cookie with an empty value has 6 fields and is rejected as malformed.
+    #[test]
+    fn cookie_domains_current_empty_value_counts_as_malformed() {
+        let text = "example.com\tFALSE\t/\tTRUE\t0\tsession\t\n";
+        assert!(domain_error(text.as_bytes(), "example.com").contains("malformed Netscape line"));
+    }
+
     // ─── validate_bundle coverage (#1) ───────────────────────────────────────
     // Fixtures are synthetic: example.com, fake cookie text and an age key
     // generated inside the test, never a real cookie, key or bundle.
