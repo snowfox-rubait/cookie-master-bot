@@ -112,6 +112,11 @@ struct CookieBundle {
     created_at: i64,
     recipient: String,
     encrypted_cookies: String,
+    /// The exporting extension install's identity (#13). Optional within
+    /// bundle version 1: bundles from older extensions have none and import
+    /// through the legacy (site, profile) path.
+    #[serde(default)]
+    unique_id: Option<String>,
 }
 
 // ─── init ────────────────────────────────────────────────────────────────────
@@ -192,14 +197,17 @@ pub fn handle_list() -> Result<()> {
         return Ok(());
     }
     println!(
-        "\n{:<5}  {:<30}  {:<20}  {}",
+        "\n{:<5}  {:<30}  {:<31}  {}",
         "ID", "Site", "Profile", "Saved At"
     );
-    println!("{}", "─".repeat(75));
+    println!("{}", "─".repeat(86));
     for p in profiles {
         println!(
-            "{:<5}  {:<30}  {:<20}  {}",
-            p.id, p.site, p.profile, p.created_at
+            "{:<5}  {:<30}  {:<31}  {}",
+            p.id,
+            p.site,
+            p.display_profile(),
+            p.created_at
         );
     }
     println!();
@@ -235,6 +243,11 @@ fn validate_bundle(bundle: &CookieBundle, config: &config::Config) -> Result<()>
     if bundle.profile.trim().is_empty() || bundle.profile.chars().any(|c| c.is_control()) {
         bail!("Bundle profile is empty or invalid.");
     }
+    if let Some(uid) = bundle.unique_id.as_deref() {
+        if !db::is_valid_unique_id(uid) {
+            bail!("Bundle unique_id is not a lowercase UUID.");
+        }
+    }
     let now = now_unix_secs();
     if bundle.created_at > now + MAX_BUNDLE_FUTURE_SECS {
         bail!("Bundle created_at is in the future.");
@@ -256,7 +269,12 @@ pub fn handle_import(path: &Path) -> Result<()> {
     let bundle: CookieBundle = serde_json::from_str(&raw)
         .with_context(|| format!("Bundle '{}' is not valid cookie-master-bot JSON", path.display()))?;
     validate_bundle(&bundle, &config)?;
-    let action = db::save_profile(&bundle.site, &bundle.profile, &bundle.encrypted_cookies)?;
+    let action = db::save_profile(
+        &bundle.site,
+        &bundle.profile,
+        bundle.unique_id.as_deref(),
+        &bundle.encrypted_cookies,
+    )?;
     let verb = if action == db::SaveAction::Updated { "Updated" } else { "Imported" };
     println!("✅  {}: {} / {}", verb, bundle.site, bundle.profile);
     Ok(())
@@ -270,8 +288,7 @@ fn resolve_profile(
     profile: Option<&str>,
 ) -> Result<db::CookieProfile> {
     if let (Some(site), Some(profile)) = (site, profile) {
-        return db::get_profile_by_site_profile(site, profile)
-            .with_context(|| format!("No profile for {}/{}", site, profile));
+        return db::get_profile_by_site_profile(site, profile);
     }
     if site.is_some() || profile.is_some() {
         bail!("Pass both --site and --profile, or pass a selector.");
@@ -281,8 +298,7 @@ fn resolve_profile(
         return db::get_profile(id).with_context(|| format!("No profile with ID {}. Run `list`.", id));
     }
     if let Some((site, profile)) = selector.split_once('/') {
-        return db::get_profile_by_site_profile(site, profile)
-            .with_context(|| format!("No profile for {}/{}", site, profile));
+        return db::get_profile_by_site_profile(site, profile);
     }
     let matches = db::list_profiles_by_profile(selector)?;
     match matches.len() {
@@ -520,6 +536,7 @@ mod tests {
             created_at: now_unix_secs(),
             recipient: "age1other".to_string(),
             encrypted_cookies: general_purpose::STANDARD.encode(b"not-age"),
+            unique_id: None,
         };
         assert!(validate_bundle(&bundle, &test_config()).is_err());
     }
@@ -703,6 +720,7 @@ mod tests {
             created_at: now_unix_secs(),
             recipient: recipient.to_string(),
             encrypted_cookies: general_purpose::STANDARD.encode(&ciphertext),
+            unique_id: Some("aaaaaaaa-1111-4111-8111-111111111111".to_string()),
         };
         (config, bundle)
     }
@@ -824,6 +842,75 @@ mod tests {
             assert_rejected(
                 move |b| b.encrypted_cookies = encoded,
                 "encrypted_cookies is not a valid age ciphertext",
+            );
+        }
+    }
+
+    // ── per-install identity in bundles (#13) ───────────────────────────────
+
+    #[test]
+    fn bundle_without_unique_id_still_parses_and_validates() {
+        let (config, bundle) = valid_bundle();
+        let mut json: serde_json::Value = serde_json::json!({
+            "version": bundle.version,
+            "kind": bundle.kind,
+            "site": bundle.site,
+            "profile": bundle.profile,
+            "created_at": bundle.created_at,
+            "recipient": bundle.recipient,
+            "encrypted_cookies": bundle.encrypted_cookies,
+        });
+        let old: CookieBundle = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(old.unique_id, None);
+        validate_bundle(&old, &config).unwrap();
+
+        json["unique_id"] = serde_json::json!("aaaaaaaa-1111-4111-8111-111111111111");
+        let new: CookieBundle = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            new.unique_id.as_deref(),
+            Some("aaaaaaaa-1111-4111-8111-111111111111")
+        );
+    }
+
+    /// The `CookieBundle` shape on `main` before #13: an older jar reading a
+    /// new bundle must ignore `unique_id` and import it the legacy way.
+    #[derive(Deserialize, Debug)]
+    #[allow(dead_code)]
+    struct Pre13Bundle {
+        version: u32,
+        kind: String,
+        site: String,
+        profile: String,
+        created_at: i64,
+        recipient: String,
+        encrypted_cookies: String,
+    }
+
+    #[test]
+    fn an_older_jar_ignores_unique_id_in_a_new_bundle() {
+        let json = r#"{"version":1,"kind":"cookie-master-bot-bundle","site":"example.com",
+            "profile":"Default","created_at":0,"recipient":"age1test",
+            "encrypted_cookies":"ZmFrZQ==","unique_id":"aaaaaaaa-1111-4111-8111-111111111111"}"#;
+        let old: Pre13Bundle = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            (old.site.as_str(), old.profile.as_str()),
+            ("example.com", "Default")
+        );
+    }
+
+    #[test]
+    fn bundle_with_a_malformed_unique_id_is_rejected() {
+        for bad in [
+            "",
+            "not-a-uuid",
+            "AAAAAAAA-1111-4111-8111-111111111111",
+            "aaaaaaaa-1111-4111-8111-11111111111g",
+            "aaaaaaaa-1111-4111-8111-1111111111111",
+        ] {
+            let bad = bad.to_string();
+            assert_rejected(
+                move |b| b.unique_id = Some(bad),
+                "unique_id is not a lowercase UUID",
             );
         }
     }
