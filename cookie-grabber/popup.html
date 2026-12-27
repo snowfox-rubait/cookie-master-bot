@@ -49,20 +49,6 @@
     .tab-content { display: none; padding: 14px 16px; }
     .tab-content.active { display: block; }
 
-    textarea {
-      width: 100%;
-      height: 160px;
-      background: #0f3460;
-      border: 1px solid #1a4a7a;
-      border-radius: 6px;
-      color: #a8d8ea;
-      font-family: "Fira Mono", "Consolas", monospace;
-      font-size: 11px;
-      padding: 8px;
-      resize: none;
-      outline: none;
-    }
-
     .btn-row {
       display: flex;
       gap: 8px;
@@ -149,12 +135,10 @@
   </div>
 
   <div id="main" class="tab-content active">
-    <textarea id="cookie-output" readonly placeholder="Loading cookies…"></textarea>
     <div class="btn-row">
-      <button class="secondary" id="copy-button">Copy</button>
       <button class="primary" id="download-bundle">Download Encrypted File 🔐</button>
     </div>
-    <div id="status"></div>
+    <div id="status">Loading cookies…</div>
   </div>
 
   <div id="settings" class="tab-content">
