@@ -139,8 +139,25 @@ function safeFilenamePart(value) {
   return value.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "cookies";
 }
 
+// One random id per extension install (#13): two browser profiles that both
+// use the profile name "Default" stay apart in the jar. Kept in storage.local,
+// so it is per browser profile; never storage.sync, which would share it
+// between profiles and devices. Renaming the profile does not change it.
+async function getInstallId() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(["jarInstallId"], (r) => {
+      if (r.jarInstallId) { resolve(r.jarInstallId); return; }
+      const id = crypto.randomUUID();
+      chrome.storage.local.set({ jarInstallId: id }, () => resolve(id));
+    });
+  });
+}
+
 async function downloadBundle(bundle) {
-  const filename = `cookie-master-${safeFilenamePart(bundle.site)}-${safeFilenamePart(bundle.profile)}.json`;
+  // The short install id keeps two installs' bundles for the same site and
+  // profile name from overwriting each other in the downloads folder.
+  const install = bundle.unique_id ? `-${bundle.unique_id.slice(0, 8)}` : "";
+  const filename = `cookie-master-${safeFilenamePart(bundle.site)}-${safeFilenamePart(bundle.profile)}${install}.json`;
   const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   try {
@@ -243,6 +260,7 @@ document.getElementById("download-bundle").addEventListener("click", async () =>
       created_at: Math.floor(Date.now() / 1000),
       recipient: settings.publicKey,
       encrypted_cookies: encryptedB64,
+      unique_id: await getInstallId(),
     };
     const filename = await downloadBundle(bundle);
     setStatus(statusEl, `✅ Downloaded ${filename}`, "ok");

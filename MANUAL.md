@@ -114,8 +114,15 @@ Separate scopes need their own first explicit use:
 Check pins with `/cookie pins`. Clear them with `/cookie unpin <host|all>`.
 
 Re-export and re-import when cookies expire or downloads start failing again
-(for example HTTP 429 / sign-in errors return). Importing the same
-site/profile updates the jar entry in place.
+(for example HTTP 429 / sign-in errors return). Importing again from the same
+extension install updates that install's jar entry in place.
+
+If two browser profiles both export with the profile name `Default`, the jar
+keeps one row per extension install (`/cookie list` shows them as
+`Default [1a2b3c4d]` and `Default [9f8e7d6c]`). A `site/profile` selector such
+as `www.youtube.com/Default` then matches two rows and is refused as
+ambiguous. Pin by the numeric ID that `/cookie list` shows instead
+(`cookie-jar` accepts a numeric ID wherever it accepts a selector).
 
 ---
 

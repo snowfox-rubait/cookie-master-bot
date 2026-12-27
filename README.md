@@ -143,6 +143,8 @@ cookie-jar list
 
 Selectors may be a numeric ID, `site/profile`, or a unique profile name. Use `--site` and `--profile` when a profile name is ambiguous.
 
+Each extension install sends a random install id (`unique_id`) in its bundles, so two browser profiles that both use the profile name `Default` get two jar rows instead of overwriting each other. `cookie-jar list` shows the first 8 characters of the id next to the profile name (`Default [1a2b3c4d]`). When two rows share a site and profile name, `site/profile` and `--site/--profile` stop with an "ambiguous" error instead of picking one: select those rows by numeric ID. Existing bot pins saved as a `site/profile` selector also start failing closed once a second row with that site and profile name appears; re-pin them by numeric ID. Bundles from older extensions carry no id and keep updating the one shared row as before. Reinstalling the extension, or clearing its storage, makes a new id, so its next import is a new row; delete the old row with `cookie-jar delete <id>`. The first run after upgrading copies the database to `jar.db.pre-unique-id.bak` before it adds the new column, and never overwrites an existing backup.
+
 ```bash
 cookie-jar list
 cookie-jar import <bundle.json>
