@@ -8,7 +8,6 @@
     "activeTab",
     "downloads",
     "storage",
-    "clipboardWrite",
     "<all_urls>"
   ],
   "browser_action": {

@@ -100,7 +100,8 @@ document.querySelectorAll(".tab-button").forEach((btn) => {
 
 // ── Load cookies on open ──────────────────────────────────────────────────────
 
-const cookieOutput = document.getElementById("cookie-output");
+// Cookie text is never rendered or copied; it only feeds the encrypted export.
+let cookieText = null;
 const statusEl     = document.getElementById("status");
 
 (async () => {
@@ -108,23 +109,12 @@ const statusEl     = document.getElementById("status");
   if (!tab) return;
   const { cookies, domain } = await getCookies(tab);
   if (!cookies.length) {
-    cookieOutput.value = `# No cookies found for ${domain}`;
     setStatus(statusEl, `0 cookies for ${domain}`, "error");
   } else {
-    cookieOutput.value = formatNetscape(cookies);
+    cookieText = formatNetscape(cookies);
     setStatus(statusEl, `${cookies.length} cookies for ${domain}`);
   }
 })();
-
-// ── Copy ──────────────────────────────────────────────────────────────────────
-
-document.getElementById("copy-button").addEventListener("click", async () => {
-  if (!cookieOutput.value || cookieOutput.value.startsWith("# No cookies")) {
-    setStatus(statusEl, "Nothing to copy.", "error"); return;
-  }
-  await navigator.clipboard.writeText(cookieOutput.value);
-  setStatus(statusEl, "✓ Copied to clipboard!", "ok");
-});
 
 // ── Download encrypted bundle ─────────────────────────────────────────────────
 
@@ -134,7 +124,7 @@ document.getElementById("download-bundle").addEventListener("click", async () =>
   if (!settings.publicKey.startsWith("age1")) {
     setStatus(statusEl, "⚠ Set a valid public key in Settings first.", "error"); return;
   }
-  if (!cookieOutput.value || cookieOutput.value.startsWith("# No cookies")) {
+  if (!cookieText) {
     setStatus(statusEl, "No cookies to export.", "error"); return;
   }
 
@@ -147,7 +137,7 @@ document.getElementById("download-bundle").addEventListener("click", async () =>
   try {
     const enc = new Encrypter();
     enc.addRecipient(settings.publicKey);
-    const plaintext  = new TextEncoder().encode(cookieOutput.value);
+    const plaintext  = new TextEncoder().encode(cookieText);
     const ciphertext = await enc.encrypt(plaintext);
     encryptedB64 = bytesToBase64(ciphertext);
   } catch (e) {
